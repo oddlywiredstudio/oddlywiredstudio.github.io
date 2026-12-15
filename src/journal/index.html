@@ -1,13 +1,11 @@
 <!DOCTYPE html>
 
-<!DOCTYPE html>
-
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1" name="viewport"/>
 <meta content="#35251f" name="theme-color"/>
-<meta content="The Oddity Ledger at Oddly Wired Studio. Workshop dispatches, game development experiments, and creative discoveries from the Head Goblin in Charge." name="description"/>
+<meta content="The Oddity Ledger at Oddly Wired Studio. Workshop dispatches, game development experiments, and creative discoveries from the Master Goblin Tinkerer." name="description"/>
 <title>The Oddity Ledger | Oddly Wired Studio</title>
 <style>
 :root {
@@ -405,7 +403,7 @@ footer {
           Notes from a workshop where curiosity runs the show.
         </p>
 <span class="byline">
-          ⚙️ By the Head Goblin in Charge
+          ⚙️ By the Master Goblin Tinkerer
         </span>
 </div>
 <svg aria-label="Illustration of a copper gear, notebook, pencil, and sparkles" class="art" role="img" viewbox="0 0 240 220" xmlns="http://www.w3.org/2000/svg">
@@ -432,7 +430,7 @@ footer {
 </section>
 <section aria-label="Ledger authoring" class="ledger-editor" hidden="" id="ledger-editor">
 <h2>⚙️ Ledger Workbench</h2>
-<p>Write an entry, preview it, then download the updated page. Your existing entries stay intact. This is a local authoring tool, not a public posting form.</p>
+<p>Write an entry, preview it, and publish directly to the Ledger. Publishing requires your GitHub token. The token is not saved with your draft.</p>
 <label for="ledger-title">Entry title</label>
 <input autocomplete="off" id="ledger-title" placeholder="The Rectangle That Ate a Day"/>
 <label for="ledger-date">Entry date or label</label>
@@ -441,7 +439,10 @@ footer {
 <textarea id="ledger-body" placeholder="Write paragraphs separated by a blank line. Start a line with ## for a section heading."></textarea>
 <p class="hint">Blank lines separate paragraphs. A line starting with ## becomes a section heading. Plain text is escaped safely.</p>
 <button id="ledger-preview" type="button">Preview entry</button>
-<button class="secondary" id="ledger-export" type="button">Download updated index.html</button>
+<label for="ledger-token">GitHub publishing token</label>
+<input id="ledger-token" type="password" autocomplete="off" spellcheck="false" placeholder="Fine-grained token for this website repository"/>
+<button class="secondary" id="ledger-publish" type="button">Publish to the Ledger</button>
+<p class="hint">Your entry is committed to GitHub immediately. The public site updates after the GitHub Pages build. Your token is cleared after each publishing attempt.</p>
 <p class="message" id="ledger-message" role="status"></p>
 </section>
 <div class="content">
@@ -724,18 +725,18 @@ footer {
   }
   [title,date,body].forEach(el => el.addEventListener('input', saveDraft));
 
-  function nextEntryNumber() {
-    const numbers = [...entries.querySelectorAll('[id^="entry-"]')]
+  function nextEntryNumber(source = entries) {
+    const numbers = [...source.querySelectorAll('[id^="entry-"]')]
       .map(el => Number(el.id.slice(6))).filter(Number.isInteger);
     return Math.max(0, ...numbers) + 1;
   }
 
-  function makeEntry() {
+  function makeEntry(source = entries) {
     if (!title.value.trim() || !body.value.trim()) {
       message.textContent = 'Enter a title and entry text first.';
       return null;
     }
-    const number = nextEntryNumber();
+    const number = nextEntryNumber(source);
     const article = document.createElement('article');
     article.className = 'notebook';
     article.id = 'entry-' + String(number).padStart(3,'0');
@@ -762,7 +763,7 @@ footer {
     signed.append(italic);
     const name = document.createElement('p');
     const strong = document.createElement('strong');
-    strong.textContent = 'The Head Goblin in Charge ⚙️';
+    strong.textContent = 'The Master Goblin Tinkerer ⚙️';
     name.append(strong);
     signoff.append(signed,name);
     article.append(signoff);
@@ -780,28 +781,87 @@ footer {
     preview.scrollIntoView({behavior:'smooth',block:'start'});
   });
 
-  document.getElementById('ledger-export').addEventListener('click', () => {
-    if (preview) { preview.remove(); preview = null; }
-    const article = makeEntry();
-    if (!article) return;
-    const clone = document.documentElement.cloneNode(true);
-    const clonedPanel = clone.querySelector('#ledger-editor');
-    clonedPanel.hidden = true;
-    clonedPanel.querySelector('#ledger-title').value = '';
-    clonedPanel.querySelector('#ledger-date').value = '';
-    clonedPanel.querySelector('#ledger-body').value = '';
-    clonedPanel.querySelector('#ledger-message').textContent = '';
-    clone.querySelector('.entries').prepend(article.cloneNode(true));
-    const html = '<!DOCTYPE html>\n' + clone.outerHTML;
-    const url = URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'index.html';
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    message.textContent = 'Updated index.html downloaded. Replace your journal index.html with it and push to GitHub to publish.';
+  const publish = document.getElementById('ledger-publish');
+  const token = document.getElementById('ledger-token');
+  const api = 'https://api.github.com/repos/oddlywiredstudio/oddlywiredstudio.github.io/contents/src/journal/index.html';
+  const anchor = '<div class=' + '"entries">';
+  const previewButton = document.getElementById('ledger-preview');
+
+  function decodeContent(content) {
+    return new TextDecoder('utf-8', {fatal:true}).decode(Uint8Array.from(atob(content.replace(/\s/g,'')), c => c.charCodeAt(0)));
+  }
+  function encodeContent(content) {
+    const bytes = new TextEncoder().encode(content);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    return btoa(binary);
+  }
+  async function request(method, secret, payload) {
+    const response = await fetch(api + (method === 'GET' ? '?ref=main' : ''), {
+      method, cache:'no-store', redirect:'error', credentials:'omit',
+      headers:{'Authorization':'Bearer ' + secret, 'Accept':'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28', ...(payload ? {'Content-Type':'application/json'} : {})},
+      ...(payload ? {body:JSON.stringify(payload)} : {})
+    });
+    if (!response.ok) {
+      if (response.status === 409 || response.status === 422) throw new Error('GitHub reported a conflicting or invalid update. Your draft is intact. Check the journal before retrying.');
+      if ([401,403,404].includes(response.status)) throw new Error('GitHub denied access or could not find the source (HTTP ' + response.status + '). Check the token, repository permissions and source location.');
+      throw new Error('GitHub returned HTTP ' + response.status + '. Check the repository before retrying.');
+    }
+    return response.json();
+  }
+
+  publish.addEventListener('click', async () => {
+    if (!title.value.trim() || !body.value.trim()) { message.textContent = 'Enter a title and entry text first.'; return; }
+    const secret = token.value.trim();
+    if (!secret) { message.textContent = 'Enter your GitHub publishing token first.'; return; }
+    if (!window.confirm('Publish this entry publicly to The Oddity Ledger?')) return;
+    token.value = '';
+    const controls = [title,date,body,token,publish,previewButton];
+    controls.forEach(el => el.disabled = true);
+    let writeAttempted = false;
+    try {
+      saveDraft();
+      message.textContent = 'Checking the latest journal source on GitHub…';
+      const current = await request('GET',secret);
+      if (current.type !== 'file' || current.encoding !== 'base64' || !current.sha || !current.content) throw new Error('GitHub did not return the expected journal source.');
+      const source = decodeContent(current.content);
+      const remote = new DOMParser().parseFromString(source,'text/html');
+      const remoteEntries = remote.querySelectorAll('.entries');
+      if (remoteEntries.length !== 1 || !remote.getElementById('ledger-publish') || source.split(anchor).length !== 2 || !remoteEntries[0].querySelector('article.notebook')) throw new Error('The repository source no longer matches the Ledger publishing format. Nothing was changed.');
+      const article = makeEntry(remoteEntries[0]);
+      if (!article) return;
+      // Prevent repeat submissions of the same entry after an uncertain response.
+      const duplicate = [...remoteEntries[0].querySelectorAll('article.notebook')].find(existing => {
+        const a = existing.cloneNode(true); const b = article.cloneNode(true);
+        a.removeAttribute('id'); b.removeAttribute('id');
+        const am = a.querySelector('.date'); const bm = b.querySelector('.date');
+        if (!am || !bm) return false;
+        am.textContent = am.textContent.replace(/^Ledger Entry No\. \d+/, '');
+        bm.textContent = bm.textContent.replace(/^Ledger Entry No\. \d+/, '');
+        return a.isEqualNode(b);
+      });
+      if (duplicate) throw new Error('An identical entry already exists in the repository. Nothing was changed.');
+      // Insert only the new entry; preserve the latest source bytes outside this insertion.
+      const offset = source.indexOf(anchor) + anchor.length;
+      const updated = source.slice(0,offset) + '\n' + article.outerHTML + '\n' + source.slice(offset);
+      message.textContent = 'Publishing the entry to GitHub…';
+      writeAttempted = true;
+      const result = await request('PUT',secret,{message:'Publish Oddity Ledger ' + article.id,content:encodeContent(updated),sha:current.sha,branch:'main'});
+      if (!result.commit || !result.commit.sha) throw new Error('GitHub did not return a commit confirmation.');
+      if (preview) { preview.remove(); preview = null; }
+      entries.replaceChildren(...[...remoteEntries[0].childNodes].map(node => document.importNode(node,true)));
+      entries.prepend(article);
+      title.value = ''; date.value = ''; body.value = '';
+      try { localStorage.removeItem(draftKey); } catch (_) {}
+      message.textContent = 'Entry ' + article.id.slice(6) + ' committed to GitHub (' + result.commit.sha.slice(0,7) + '). The public page will update after deployment.';
+    } catch (error) {
+      message.textContent = (error instanceof Error ? error.message : 'Publishing failed.') + (writeAttempted ? ' Verify the repository before another attempt.' : ' Your draft has been retained.');
+    } finally {
+      token.value = '';
+      controls.forEach(el => el.disabled = false);
+    }
   });
 })();
 </script>
